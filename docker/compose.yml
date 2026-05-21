@@ -1,0 +1,80 @@
+# Object-storage test stack for slatedb-search.
+#
+#   rustfs       - S3-compatible object storage: the real backend under test
+#   toxiproxy    - sits in front of RustFS so the benchmark can inject latency
+#   createbucket - one-shot: creates the bucket the benchmark expects
+#   rustfs-init  - one-shot: fixes volume ownership for RustFS's non-root user
+#
+# Bring it up:   docker compose -f docker/compose.yml up -d
+# Drive it:      scripts/s3-bench.sh
+# Tear it down:  docker compose -f docker/compose.yml down -v
+
+name: slatedb-search
+
+services:
+  # RustFS runs as uid 10001; give it an owned data directory on the volume.
+  rustfs-init:
+    image: alpine:3
+    user: root
+    command: ["sh", "-c", "mkdir -p /data/rustfs0 && chown -R 10001:10001 /data"]
+    volumes:
+      - rustfs-data:/data
+    restart: "no"
+
+  rustfs:
+    image: rustfs/rustfs:latest
+    depends_on:
+      rustfs-init:
+        condition: service_completed_successfully
+    environment:
+      RUSTFS_VOLUMES: /data/rustfs0
+      RUSTFS_ADDRESS: 0.0.0.0:9000
+      RUSTFS_CONSOLE_ADDRESS: 0.0.0.0:9001
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_ACCESS_KEY: ftsaccesskey
+      RUSTFS_SECRET_KEY: ftssecretkey
+    volumes:
+      - rustfs-data:/data
+    ports:
+      - "9001:9001" # web console -> http://localhost:9001
+    security_opt:
+      - "no-new-privileges:true"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:9000/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+    restart: unless-stopped
+
+  # One-shot: create the bucket, directly against RustFS (bypassing the proxy).
+  createbucket:
+    image: amazon/aws-cli:latest
+    depends_on:
+      rustfs:
+        condition: service_healthy
+    environment:
+      AWS_ACCESS_KEY_ID: ftsaccesskey
+      AWS_SECRET_ACCESS_KEY: ftssecretkey
+      AWS_REGION: us-east-1
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["aws --endpoint-url http://rustfs:9000 s3 mb s3://slatedb-search || true"]
+    restart: "no"
+
+  # Latency-injecting proxy in front of RustFS. The benchmark connects here
+  # (localhost:9000); scripts/s3-bench.sh adds/removes latency toxics via :8474.
+  toxiproxy:
+    image: ghcr.io/shopify/toxiproxy:latest
+    depends_on:
+      rustfs:
+        condition: service_healthy
+    command: ["-host=0.0.0.0", "-config=/toxiproxy.json"]
+    volumes:
+      - ./toxiproxy.json:/toxiproxy.json:ro
+    ports:
+      - "9000:9000" # S3 API, proxied to RustFS -> the benchmark endpoint
+      - "8474:8474" # Toxiproxy control API
+    restart: unless-stopped
+
+volumes:
+  rustfs-data:

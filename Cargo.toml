@@ -1,0 +1,36 @@
+[package]
+name = "slatedb-search"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+description = "A Tantivy Directory backed by SlateDB — full-text search on object storage"
+repository = "https://github.com/cometkim/slatedb-search"
+keywords = ["search", "full-text", "tantivy", "slatedb", "object-storage"]
+categories = ["database", "text-processing"]
+
+[lib]
+# Benchmarks live in `benches/`; no `#[bench]` harness for the library itself.
+bench = false
+
+[dependencies]
+async-trait = "0.1.89"
+lru = "0.18"
+slatedb = "0.13"
+tantivy = "0.26"
+tokio = { version = "1", default-features = false, features = [
+  "rt",
+  "rt-multi-thread",
+  "sync",
+  "time",
+] }
+
+[dev-dependencies]
+anyhow = "1"
+criterion = "0.7.0"
+tempfile = "3"
+tokio = { version = "1", default-features = false, features = ["macros"] }
+
+[[bench]]
+name = "directory"
+harness = false
